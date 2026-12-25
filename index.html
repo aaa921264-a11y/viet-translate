@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>中越即時翻譯（測試版）</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,"PingFang TC","Noto Sans CJK TC",sans-serif}
+html,body{height:100%;overflow:hidden;color:#111;background:#fff}
+body{position:fixed;inset:0;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.half{flex:1;min-height:0;display:flex;flex-direction:column;padding:10px 14px}
+#them{background:#fff3e6;transform:rotate(180deg);padding-top:max(10px,env(safe-area-inset-bottom));padding-bottom:max(10px,env(safe-area-inset-top))}
+#me{background:#eaf2ff;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.said{font-size:16px;color:#444;min-height:22px;max-height:66px;overflow-y:auto;user-select:text}
+.out{flex:1;min-height:0;overflow-y:auto;font-size:28px;font-weight:700;line-height:1.35;padding:6px 0}
+.said:has(+.out:empty){flex:1;max-height:none;font-size:24px;color:#111}.said:has(+.out:empty)+.out{flex:0}
+.out.hint{font-size:19px;font-weight:400;color:#555}
+.talk{height:78px;flex:none;border:0;border-radius:22px;color:#fff;font-size:22px;font-weight:700;touch-action:none}
+#them .talk{background:#b84700}#me .talk{background:#0b57d0}
+.talk.on{background:#c5221f!important;box-shadow:0 0 0 6px #f6c5c3}
+#mid{flex:none;border-top:2px solid #111;border-bottom:2px solid #111;background:#fff}
+#meter{height:6px;background:#eee}#meter i{display:block;height:100%;width:0;background:#c5221f}
+#bar{display:flex;align-items:center;gap:8px;padding:4px 10px}
+#status{flex:1;font-size:14px;line-height:1.3}
+#status.err{color:#b3261e;font-weight:700}
+.sm{border:2px solid #111;background:#fff;color:#111;border-radius:12px;font-size:16px;font-weight:700;min-height:44px;padding:0 14px}
+.layer{position:fixed;inset:0;background:#fff;z-index:9;display:none;overflow-y:auto;padding:max(20px,env(safe-area-inset-top)) 18px 30px}
+#big{align-items:center;justify-content:center;text-align:center;font-weight:800;line-height:1.3;font-size:12vw}
+.layer h2{font-size:22px;margin-bottom:10px}
+.layer p,.layer li{font-size:16px;line-height:1.6}
+.layer ol{padding-left:22px;margin-bottom:12px}
+.layer input[type=password],.layer input[type=text]{width:100%;font-size:17px;padding:12px;border:2px solid #111;border-radius:12px;margin:8px 0;user-select:text;-webkit-user-select:text}
+.layer label{display:flex;gap:10px;align-items:center;font-size:17px;margin:14px 0}
+.layer input[type=checkbox]{width:24px;height:24px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+a{color:#0b57d0}
+</style>
+</head>
+<body>
+<section class="half" id="them">
+  <div class="said" lang="vi"></div>
+  <div class="out hint" lang="vi">Xin chào! Nhấn giữ nút và nói.</div>
+  <button class="talk">Giữ để nói</button>
+</section>
+<div id="mid">
+  <div id="meter"><i></i></div>
+  <div id="bar"><div id="status">按住按鈕說話</div><button class="sm" id="openSet">設定</button></div>
+</div>
+<section class="half" id="me">
+  <div class="said"></div>
+  <div class="out hint">按住下面的按鈕說中文，邊說邊翻。點大字可放大。</div>
+  <button class="talk">按住說中文</button>
+</section>
+
+<div class="layer" id="big"></div>
+
+<div class="layer" id="set">
+  <h2>設定 Gemini 金鑰</h2>
+  <ol>
+    <li>開啟 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio 金鑰頁</a>，用 Google 帳號登入</li>
+    <li>按「Create API key」（建立金鑰）</li>
+    <li>複製金鑰，貼在下面</li>
+  </ol>
+  <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="在這裡貼上金鑰">
+  <div class="row"><button class="sm" id="save">儲存並測試</button><button class="sm" id="clear">清除金鑰</button><button class="sm" id="close">關閉</button></div>
+  <p id="keyMsg"></p>
+  <label><input type="checkbox" id="play" checked>翻譯時播放語音（回音太大就取消）</label>
+  <p>金鑰只存在這支手機。免費版的聲音和內容會被 Google 用來改進產品，請不要說密碼、證件號碼。</p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/cn2t.js" defer></script>
+<script>
+'use strict';
+const MODELS=['gemini-4-live-translate','gemini-3.5-live-translate-preview'];
+const WS='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
+const $=s=>document.querySelector(s);
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+let key=store.get('gkey')||'', modelIdx=0;
+const panes={me:{el:$('#me'),target:'vi'},them:{el:$('#them'),target:'zh-Hant'}};
+const other=s=>s==='me'?'them':'me';
+let ctx=null, mic=null, node=null, holding=null, sess=null, nextPlay=0, sources=[], idleTimer=0;
+
+function status(t,err){const e=$('#status');e.textContent=t;e.className=err?'err':''}
+let toTW=null;
+function tw(t){try{if(!toTW&&window.OpenCC)toTW=OpenCC.Converter({from:'cn',to:'tw'});return toTW?toTW(t):t}catch(e){return t}}
+
+/* ---------- 麥克風 ---------- */
+const WORKLET=`class P extends AudioWorkletProcessor{constructor(){super();this.t=0;this.s=0;this.n=0;this.buf=[]}
+process(i){const c=i[0][0];if(!c)return true;const r=sampleRate/16000;
+for(const v of c){this.s+=v;this.n++;this.t++;if(this.t>=r){this.t-=r;this.buf.push(this.s/this.n);this.s=0;this.n=0;
+if(this.buf.length===1600){const o=new Int16Array(1600);let p=0;this.buf.forEach((x,k)=>{const y=Math.max(-1,Math.min(1,x));o[k]=y*32767;p=Math.max(p,Math.abs(y))});
+this.port.postMessage({pcm:o.buffer,peak:p},[o.buffer]);this.buf=[]}}}return true}}
+registerProcessor('pcm16',P)`;
+
+function audioCtx(){
+  if(!ctx){
+    try{if(navigator.audioSession)navigator.audioSession.type='play-and-record'}catch(e){}
+    ctx=new (window.AudioContext||window.webkitAudioContext)();
+  }
+  if(ctx.state!=='running')ctx.resume();
+  return ctx;
+}
+let micPromise=null;
+function openMic(){
+  if(!micPromise)micPromise=(async()=>{
+    const c=audioCtx();
+    mic=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    if(!c.workletReady){const u=URL.createObjectURL(new Blob([WORKLET],{type:'application/javascript'}));await c.audioWorklet.addModule(u);c.workletReady=true}
+    node=new AudioWorkletNode(c,'pcm16');
+    node.port.onmessage=e=>onChunk(e.data);
+    const mute=c.createGain();mute.gain.value=0;
+    c.createMediaStreamSource(mic).connect(node);node.connect(mute);mute.connect(c.destination);
+  })().catch(e=>{closeMic();throw e});
+  return micPromise;
+}
+function closeMic(){if(mic)mic.getTracks().forEach(t=>t.stop());if(node){node.port.onmessage=null;node.disconnect()}mic=node=micPromise=null;$('#meter i').style.width='0'}
+function b64(buf){const u=new Uint8Array(buf);let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)}
+function onChunk({pcm,peak}){
+  if(!holding||!sess||sess.side!==holding)return;
+  $('#meter i').style.width=Math.min(100,peak*140)+'%';
+  sess.send(b64(pcm));
+}
+
+/* ---------- 翻譯連線 ---------- */
+function connect(side){
+  const s={side,ws:new WebSocket(WS+encodeURIComponent(key)),ready:false,queue:[],ending:false,dead:false,said:'',out:'',model:modelIdx};
+  s.timer=setTimeout(()=>{if(!s.ready&&!s.dead){fail('連線逾時，請檢查網路後再按一次');drop(s)}},10000);
+  const raw=o=>{if(s.ws.readyState===1)s.ws.send(JSON.stringify(o))};
+  s.send=data=>{const m={realtimeInput:{audio:{data,mimeType:'audio/pcm;rate=16000'}}};s.ready?raw(m):s.queue.push(m)};
+  s.end=()=>{
+    const silence=b64(new ArrayBuffer(3200));for(let i=0;i<8;i++)s.send(silence);
+    if(s.ready)raw({realtimeInput:{audioStreamEnd:true}});else s.ending=true;
+  };
+  s.ws.onopen=()=>raw({setup:{model:'models/'+MODELS[s.model],inputAudioTranscription:{},outputAudioTranscription:{},
+    generationConfig:{responseModalities:['AUDIO'],translationConfig:{targetLanguageCode:panes[side].target,echoTargetLanguage:false}}}});
+  s.ws.onmessage=async e=>{
+    let m;try{m=JSON.parse(typeof e.data==='string'?e.data:await e.data.text())}catch(x){return}
+    if(s.dead)return;
+    if(m.setupComplete){
+      s.ready=true;clearTimeout(s.timer);s.queue.forEach(raw);s.queue=[];
+      if(s.ending)raw({realtimeInput:{audioStreamEnd:true}});
+      if(holding===side)status('正在聽，邊說邊翻…');
+    }
+    if(m.goAway){drop(s);return}
+    const c=m.serverContent;if(!c)return;
+    if(c.inputTranscription?.text){s.said+=c.inputTranscription.text;show(side,'.said',side==='me'?tw(s.said):s.said)}
+    if(c.outputTranscription?.text){s.out+=c.outputTranscription.text;show(other(side),'.out',side==='them'?tw(s.out):s.out)}
+    for(const p of c.modelTurn?.parts||[])if(p.inlineData)playPcm(p.inlineData.data);
+    bumpIdle();
+  };
+  s.ws.onclose=e=>{
+    clearTimeout(s.timer);if(s.dead)return;
+    const r=e.reason||'';
+    if(!s.ready&&/not found|not supported|unsupported model/i.test(r)&&s.model<MODELS.length-1){
+      modelIdx=s.model+1;const n=connect(side);n.queue=s.queue;n.ending=s.ending;s.dead=true;sess=n;return;
+    }
+    if(e.code!==1000&&!/inactivity/i.test(r))fail(explain(r,e.code));
+    drop(s);
+  };
+  return s;
+}
+function explain(r,code){
+  if(/api.?key|permission|unauthenticated|PERMISSION/i.test(r))return '金鑰無法使用，請到「設定」重新貼上';
+  if(/quota|exhaust|rate/i.test(r))return '免費額度用完了，稍後再試';
+  if(/location|region|country/i.test(r))return '目前所在地區不能使用這個服務';
+  return '連線中斷（'+code+(r?'：'+r.slice(0,80):'')+'）';
+}
+function fail(t){status(t,true)}
+function drop(s){s.dead=true;clearTimeout(s.timer);try{s.ws.close(1000)}catch(e){}if(sess===s)sess=null}
+function bumpIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(()=>{if(holding)return bumpIdle();if(sess)drop(sess);closeMic();status('按住按鈕說話')},90000)}
+
+/* ---------- 播放 ---------- */
+function playPcm(data){
+  if(!$('#play').checked||!ctx)return;
+  const bin=atob(data),n=bin.length>>1;if(!n)return;
+  const buf=ctx.createBuffer(1,n,24000),ch=buf.getChannelData(0);
+  for(let i=0;i<n;i++){let v=bin.charCodeAt(2*i)|bin.charCodeAt(2*i+1)<<8;if(v>32767)v-=65536;ch[i]=v/32768}
+  const src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination);
+  nextPlay=Math.max(nextPlay,ctx.currentTime+.05);src.start(nextPlay);nextPlay+=buf.duration;
+  sources.push(src);src.onended=()=>sources=sources.filter(x=>x!==src);
+}
+function stopPlay(){sources.forEach(x=>{try{x.stop()}catch(e){}});sources=[];nextPlay=0}
+
+/* ---------- 按住說話 ---------- */
+function show(side,sel,text){
+  const e=panes[side].el.querySelector(sel);e.textContent=text;
+  if(sel==='.out')e.classList.remove('hint');
+  e.scrollTop=e.scrollHeight;
+}
+async function start(side){
+  if(holding)return;
+  if(!key){openSettings();return}
+  if(!navigator.mediaDevices?.getUserMedia){fail('這個瀏覽器不能錄音，iPhone 請用 Safari 開');return}
+  holding=side;panes[side].el.querySelector('.talk').classList.add('on');
+  audioCtx();stopPlay();
+  if(sess&&(sess.side!==side||sess.ws.readyState>1))drop(sess);
+  if(sess){sess.said='';sess.out=''}else sess=connect(side);
+  show(side,'.said','');show(side,'.out','');show(other(side),'.said','');show(other(side),'.out','…');
+  status(sess.ready?'正在聽，邊說邊翻…':'連線中，可以開始說');
+  try{await openMic()}catch(e){
+    release(side);
+    fail(e.name==='NotAllowedError'?'麥克風被拒絕，請在瀏覽器設定允許麥克風':'麥克風打不開（'+e.name+'）');
+  }
+}
+function release(side){
+  if(holding!==side)return;
+  holding=null;panes[side].el.querySelector('.talk').classList.remove('on');$('#meter i').style.width='0';
+  if(sess){sess.end();status('翻譯中…可再按住繼續說')}
+  bumpIdle();
+}
+for(const side of ['me','them']){
+  const b=panes[side].el.querySelector('.talk');
+  b.addEventListener('pointerdown',e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch(x){}start(side)});
+  for(const ev of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(ev,()=>release(side));
+  const o=panes[side].el.querySelector('.out');
+  o.addEventListener('click',()=>{
+    if(o.classList.contains('hint')||o.textContent==='…')return;
+    const big=$('#big');big.textContent=o.textContent;big.style.fontSize=o.textContent.length>40?'8vw':'12vw';
+    big.style.transform=side==='them'?'rotate(180deg)':'none';big.style.display='flex';
+  });
+}
+$('#big').onclick=()=>$('#big').style.display='none';
+document.addEventListener('contextmenu',e=>{if(!e.target.closest('#set'))e.preventDefault()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(holding)release(holding);if(sess)drop(sess);closeMic();stopPlay()}});
+
+/* ---------- 設定 ---------- */
+function openSettings(){$('#key').value=key;$('#keyMsg').textContent='';$('#set').style.display='block'}
+$('#openSet').onclick=openSettings;
+$('#close').onclick=()=>$('#set').style.display='none';
+$('#clear').onclick=()=>{key='';store.del('gkey');$('#key').value='';$('#keyMsg').textContent='已清除金鑰';if(sess)drop(sess)};
+$('#save').onclick=async()=>{
+  const v=$('#key').value.trim(),m=$('#keyMsg');
+  if(!v){m.textContent='請先貼上金鑰';return}
+  m.textContent='測試中…';
+  try{
+    let found=-1,code=0;
+    for(let i=0;i<MODELS.length&&found<0;i++){
+      const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+MODELS[i],{headers:{'x-goog-api-key':v}});
+      code=r.status;if(r.ok)found=i;
+    }
+    if(found<0){m.textContent=code===404?'金鑰可用，但找不到即時翻譯模型':'金鑰不能用（代碼 '+code+'），請重新複製';return}
+    key=v;modelIdx=found;if(sess)drop(sess);
+    m.textContent=store.set('gkey',v)?'金鑰可以用，已儲存。按「關閉」開始說話。':'金鑰可以用，但這個瀏覽器無法儲存，關掉網頁要重貼。';
+  }catch(e){m.textContent='連不到 Google，請檢查網路'}
+};
+if(!key)status('先按「設定」貼上金鑰');
+</script>
+</body>
+</html>
