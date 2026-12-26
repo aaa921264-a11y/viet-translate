@@ -44,7 +44,7 @@ a{color:#0b57d0}
   <button class="talk">Giữ để nói</button>
 </section>
 <div id="mid">
-  <div id="bar"><div id="status">按住按鈕說話</div><select id="lang" aria-label="對方的語言"></select><button class="sm" id="openSet">設定</button></div>
+  <div id="bar"><div id="status">按住按鈕說話（第4版）</div><select id="lang" aria-label="對方的語言"></select><button class="sm" id="openSet">設定</button></div>
 </div>
 <section class="half" id="me">
   <div class="said"></div>
@@ -137,7 +137,7 @@ async function translate(text,from,to){
 let cur=null;   // 目前這一句
 const langOf=side=>{const l=LANGS[panes.them.lang];return side==='me'?ZH:{...l,code:panes.them.lang}};
 function newTurn(side){
-  return {side,from:langOf(side),to:langOf(other(side)),base:'',part:'',sent:'',busy:false,last:0,timer:0,held:true,done:false,dead:false,rec:null};
+  return {side,from:langOf(side),to:langOf(other(side)),base:'',part:'',sent:'',busy:false,last:0,timer:0,held:true,done:false,dead:false,stage:0,again:0};
 }
 const textOf=t=>(t.base+t.part).trim();
 function pump(t){
@@ -154,42 +154,67 @@ function pump(t){
     if(!t.dead){t.failed=true;status('翻譯失敗，請檢查網路後再按一次',true)}
   }).finally(()=>{t.busy=false;pump(t)});
 }
+const STAGE=['辨識沒啟動','沒收到聲音','有聲音但沒認出人話','有人話但沒出字'];
 function finish(t){
   if(t.failed)return;
-  if(!textOf(t)){show(other(t.side),'.out','');status('沒聽到聲音，靠近手機再按一次',true)}
+  if(!textOf(t)){drop();show(other(t.side),'.out','');status('沒聽到（'+STAGE[t.stage]+'）請再按一次',true)}
   else status('按住按鈕說話');
 }
 function end(t){
   if(t.done||t.dead)return;
-  t.done=true;clearTimeout(t.stopTimer);
+  t.done=true;clearTimeout(t.stopTimer);clearTimeout(t.again);
   t.base=textOf(t);t.part='';pump(t);
 }
 function cancel(t){
   if(!t)return;
-  t.dead=true;clearTimeout(t.timer);clearTimeout(t.stopTimer);
+  t.dead=true;clearTimeout(t.timer);clearTimeout(t.stopTimer);clearTimeout(t.again);
   panes[t.side].el.querySelector('.talk').classList.remove('on');
-  try{t.rec.abort()}catch(e){}
+  if(active)try{rec.stop()}catch(e){}
+}
+/* iOS Safari：整頁只用一個辨識器，上一次完全結束才開始下一次 */
+let rec=null,active=false,guard=0;
+function drop(){
+  clearTimeout(guard);
+  const r=rec;rec=null;active=false;
+  if(r){r.onstart=r.onaudiostart=r.onsoundstart=r.onspeechstart=r.onresult=r.onerror=r.onend=null;try{r.abort()}catch(e){}}
 }
 function listen(t){
-  const r=t.rec=new SR();
-  r.lang=t.from.rec;r.interimResults=true;r.continuous=true;
+  if(t.dead||t.done)return;
+  clearTimeout(t.again);
+  if(active){ // 上一次還沒結束：等一下，等太久就換一個新的
+    t.waited=(t.waited||0)+1;
+    if(t.waited>8)drop();else{t.again=setTimeout(()=>listen(t),150);return}
+  }
+  t.waited=0;
+  const r=rec||(rec=new SR());
+  r.lang=t.from.rec;r.interimResults=true;r.continuous=false;
+  const stage=n=>{t.stage=Math.max(t.stage,n)};
+  r.onstart=()=>{clearTimeout(guard);stage(1)};
+  r.onaudiostart=()=>stage(1);
+  r.onsoundstart=()=>stage(2);
+  r.onspeechstart=()=>{stage(3);if(!t.dead&&!t.done)status('聽到你說話了…')};
   r.onresult=e=>{
-    if(t.dead||t.done||t.rec!==r)return;
+    stage(3);
+    if(t.dead||t.done)return;
     let s='';for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;
     t.part=s;show(t.side,'.said',textOf(t));pump(t);
   };
   r.onerror=e=>{
-    if(t.dead||t.rec!==r||e.error==='no-speech'||e.error==='aborted')return;
+    if(t.dead||e.error==='no-speech'||e.error==='aborted')return;
     const msg={'not-allowed':'麥克風或語音辨識被拒絕，請在 Safari 允許','service-not-allowed':'請到 iPhone 設定開啟 Siri 或聽寫，並用 Safari 開','network':'語音辨識連不上，請檢查網路','language-not-supported':'這支手機不支援這個語言的辨識','audio-capture':'麥克風打不開'}[e.error]||'語音辨識錯誤（'+e.error+'）';
-    cancel(t);status(msg,true);
+    cancel(t);drop();status(msg,true);
   };
   r.onend=()=>{
-    if(t.dead||t.done||t.rec!==r)return;
+    clearTimeout(guard);active=false;
+    if(t.dead||t.done)return;
     // 手指還按著但系統自己停了：接著聽
-    if(t.held){const s=textOf(t);t.base=s?s+' ':'';t.part='';try{listen(t)}catch(e){t.held=false;end(t)}return}
+    if(t.held){const s=textOf(t);t.base=s?s+' ':'';t.part='';t.again=setTimeout(()=>listen(t),250);return}
     end(t);
   };
-  r.start();
+  try{r.start();active=true}
+  catch(e){drop();t.again=setTimeout(()=>listen(t),300);return}
+  clearTimeout(guard);
+  guard=setTimeout(()=>{drop();if(!t.dead&&!t.done){cancel(t);status('語音辨識沒啟動，請再按一次',true)}},8000);
 }
 function start(side){
   if(badBrowser){$('#safari').style.display='block';return}
@@ -199,7 +224,7 @@ function start(side){
   panes[side].el.querySelector('.talk').classList.add('on');
   show(side,'.said','');show(side,'.out','');show(other(side),'.said','');show(other(side),'.out','…');
   status('正在聽，邊說邊翻…');
-  try{listen(t)}catch(e){cancel(t);status('語音辨識打不開，請再按一次',true)}
+  listen(t);
 }
 function release(side){
   const t=cur;
@@ -207,8 +232,9 @@ function release(side){
   t.held=false;panes[side].el.querySelector('.talk').classList.remove('on');
   if(t.done)return;
   status('翻譯中…');
-  try{t.rec.stop()}catch(e){end(t)}
-  t.stopTimer=setTimeout(()=>{end(t);try{t.rec.abort()}catch(e){}},1500);
+  if(!active){end(t);return}
+  try{rec.stop()}catch(e){}
+  t.stopTimer=setTimeout(()=>{drop();end(t)},2000);
 }
 for(const side of ['me','them']){
   const b=panes[side].el.querySelector('.talk');
@@ -223,7 +249,7 @@ for(const side of ['me','them']){
 }
 $('#big').onclick=()=>$('#big').style.display='none';
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('#set,#safari'))e.preventDefault()});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancel(cur);status('按住按鈕說話')}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancel(cur);drop();status('按住按鈕說話')}});
 
 /* ---------- 對方語言 ---------- */
 for(const [code,l] of Object.entries(LANGS))$('#lang').add(new Option('中文⇄'+l.name,code));
