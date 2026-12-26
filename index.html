@@ -24,6 +24,7 @@ body{position:fixed;inset:0;display:flex;flex-direction:column;-webkit-user-sele
 #bar{display:flex;align-items:center;gap:8px;padding:4px 10px}
 #status{flex:1;font-size:14px;line-height:1.3}
 #status.err{color:#b3261e;font-weight:700}
+#lang{border:2px solid #111;background:#fff;color:#111;border-radius:12px;font-size:16px;font-weight:700;min-height:44px;padding:0 6px}
 .sm{border:2px solid #111;background:#fff;color:#111;border-radius:12px;font-size:16px;font-weight:700;min-height:44px;padding:0 14px}
 .layer{position:fixed;inset:0;background:#fff;z-index:9;display:none;overflow-y:auto;padding:max(20px,env(safe-area-inset-top)) 18px 30px}
 #big{align-items:center;justify-content:center;text-align:center;font-weight:800;line-height:1.3;font-size:12vw}
@@ -45,7 +46,7 @@ a{color:#0b57d0}
 </section>
 <div id="mid">
   <div id="meter"><i></i></div>
-  <div id="bar"><div id="status">按住按鈕說話</div><button class="sm" id="openSet">設定</button></div>
+  <div id="bar"><div id="status">按住按鈕說話</div><select id="lang" aria-label="對方的語言"></select><button class="sm" id="openSet">設定</button></div>
 </div>
 <section class="half" id="me">
   <div class="said"></div>
@@ -65,7 +66,7 @@ a{color:#0b57d0}
   <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="在這裡貼上金鑰">
   <div class="row"><button class="sm" id="save">儲存並測試</button><button class="sm" id="clear">清除金鑰</button><button class="sm" id="close">關閉</button></div>
   <p id="keyMsg"></p>
-  <label><input type="checkbox" id="play" checked>翻譯時播放語音（回音太大就取消）</label>
+  <label><input type="checkbox" id="play">把翻譯唸出聲（預設關閉，避免干擾說話）</label>
   <p>金鑰只存在這支手機。免費版的聲音和內容會被 Google 用來改進產品，請不要說密碼、證件號碼。</p>
 </div>
 
@@ -76,9 +77,26 @@ const MODELS=['gemini-4-live-translate','gemini-3.5-live-translate-preview'];
 const WS='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
 const $=s=>document.querySelector(s);
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
-let key=store.get('gkey')||'', modelIdx=0;
-const panes={me:{el:$('#me'),target:'vi'},them:{el:$('#them'),target:'zh-Hant'}};
+let key=store.get('gkey')||'', modelIdx=0, useHint=true;
+const panes={me:{el:$('#me'),target:'vi'},them:{el:$('#them'),target:'zh-Hant',lang:'vi'}};
 const other=s=>s==='me'?'them':'me';
+// 對方語言：預設越南文，其他要自己選
+const LANGS={
+  vi:{name:'越南文',hint:'vi-VN',btn:'Giữ để nói',tip:'Xin chào! Nhấn giữ nút và nói.'},
+  en:{name:'英文',hint:'en-US',btn:'Hold to talk',tip:'Hello! Hold the button and speak.'},
+  ja:{name:'日文',hint:'ja-JP',btn:'押して話す',tip:'こんにちは！ボタンを押しながら話してください。'},
+  ko:{name:'韓文',hint:'ko-KR',btn:'누르고 말하기',tip:'안녕하세요! 버튼을 누른 채 말해 주세요.'},
+  th:{name:'泰文',hint:'th-TH',btn:'กดค้างเพื่อพูด',tip:'สวัสดี! กดปุ่มค้างไว้แล้วพูด'},
+  id:{name:'印尼文',hint:'id-ID',btn:'Tahan untuk bicara',tip:'Halo! Tahan tombol lalu bicara.'}
+};
+const hintOf=side=>side==='me'?'zh-TW':LANGS[panes.them.lang].hint;
+// 辨識結果只保留該語言會用到的文字，雜音誤認的外語字不顯示
+const SCRIPT={zh:/[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Devanagari}]+/gu,
+  latin:/[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Devanagari}]+/gu};
+function clean(side,t){
+  if(side==='me')return t.replace(SCRIPT.zh,'');
+  return ['vi','en','id'].includes(panes.them.lang)?t.replace(SCRIPT.latin,''):t;
+}
 let ctx=null, mic=null, node=null, holding=null, sess=null, nextPlay=0, sources=[], idleTimer=0;
 
 function status(t,err){const e=$('#status');e.textContent=t;e.className=err?'err':''}
@@ -124,7 +142,7 @@ function onChunk({pcm,peak}){
 
 /* ---------- 翻譯連線 ---------- */
 function connect(side){
-  const s={side,ws:new WebSocket(WS+encodeURIComponent(key)),ready:false,queue:[],ending:false,dead:false,said:'',out:'',model:modelIdx};
+  const s={side,ws:new WebSocket(WS+encodeURIComponent(key)),ready:false,queue:[],ending:false,dead:false,said:'',out:'',model:modelIdx,hint:useHint};
   s.timer=setTimeout(()=>{if(!s.ready&&!s.dead){fail('連線逾時，請檢查網路後再按一次');drop(s)}},10000);
   const raw=o=>{if(s.ws.readyState===1)s.ws.send(JSON.stringify(o))};
   s.send=data=>{const m={realtimeInput:{audio:{data,mimeType:'audio/pcm;rate=16000'}}};s.ready?raw(m):s.queue.push(m)};
@@ -132,7 +150,7 @@ function connect(side){
     const silence=b64(new ArrayBuffer(3200));for(let i=0;i<8;i++)s.send(silence);
     if(s.ready)raw({realtimeInput:{audioStreamEnd:true}});else s.ending=true;
   };
-  s.ws.onopen=()=>raw({setup:{model:'models/'+MODELS[s.model],inputAudioTranscription:{},outputAudioTranscription:{},
+  s.ws.onopen=()=>raw({setup:{model:'models/'+MODELS[s.model],inputAudioTranscription:s.hint?{languageCodes:[hintOf(side)]}:{},outputAudioTranscription:{},
     generationConfig:{responseModalities:['AUDIO'],translationConfig:{targetLanguageCode:panes[side].target,echoTargetLanguage:false}}}});
   s.ws.onmessage=async e=>{
     let m;try{m=JSON.parse(typeof e.data==='string'?e.data:await e.data.text())}catch(x){return}
@@ -144,7 +162,7 @@ function connect(side){
     }
     if(m.goAway){drop(s);return}
     const c=m.serverContent;if(!c)return;
-    if(c.inputTranscription?.text){s.said+=c.inputTranscription.text;show(side,'.said',side==='me'?tw(s.said):s.said)}
+    if(c.inputTranscription?.text){s.said+=c.inputTranscription.text;show(side,'.said',side==='me'?tw(clean(side,s.said)):clean(side,s.said))}
     if(c.outputTranscription?.text){s.out+=c.outputTranscription.text;show(other(side),'.out',side==='them'?tw(s.out):s.out)}
     for(const p of c.modelTurn?.parts||[])if(p.inlineData)playPcm(p.inlineData.data);
     bumpIdle();
@@ -152,6 +170,10 @@ function connect(side){
   s.ws.onclose=e=>{
     clearTimeout(s.timer);if(s.dead)return;
     const r=e.reason||'';
+    // 模型不接受語言提示時，拿掉提示重連
+    if(!s.ready&&s.hint&&/language|transcription|invalid|unknown|INVALID_ARGUMENT/i.test(r)&&!/api.?key/i.test(r)){
+      useHint=false;const n=connect(side);n.queue=s.queue;n.ending=s.ending;s.dead=true;sess=n;return;
+    }
     if(!s.ready&&/not found|not supported|unsupported model/i.test(r)&&s.model<MODELS.length-1){
       modelIdx=s.model+1;const n=connect(side);n.queue=s.queue;n.ending=s.ending;s.dead=true;sess=n;return;
     }
@@ -223,6 +245,19 @@ for(const side of ['me','them']){
 $('#big').onclick=()=>$('#big').style.display='none';
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('#set'))e.preventDefault()});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(holding)release(holding);if(sess)drop(sess);closeMic();stopPlay()}});
+
+/* ---------- 對方語言 ---------- */
+for(const [code,l] of Object.entries(LANGS))$('#lang').add(new Option('中文⇄'+l.name,code));
+$('#lang').onchange=e=>{
+  const code=e.target.value,l=LANGS[code];
+  if(holding)release(holding);if(sess)drop(sess);stopPlay();
+  panes.them.lang=code;panes.me.target=code;
+  panes.them.el.querySelector('.talk').textContent=l.btn;
+  for(const side of ['me','them']){show(side,'.said','');show(side,'.out','')}
+  const o=panes.them.el.querySelector('.out');o.textContent=l.tip;o.classList.add('hint');
+  for(const x of panes.them.el.querySelectorAll('.said,.out'))x.lang=code;
+  status('已切換：中文⇄'+l.name);
+};
 
 /* ---------- 設定 ---------- */
 function openSettings(){$('#key').value=key;$('#keyMsg').textContent='';$('#set').style.display='block'}
